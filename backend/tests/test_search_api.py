@@ -38,9 +38,10 @@ class SearchApiTests(unittest.TestCase):
         cls.thread.join()
         cls.temp_directory.cleanup()
 
+    @patch("musicku.ytdlp_service._search_youtube_fast", return_value=[])
     @patch("musicku.ytdlp_service.get_ytdlp_binary_path")
     @patch("subprocess.run")
-    def test_search_endpoint_with_binary(self, mock_subprocess_run, mock_get_bin):
+    def test_search_endpoint_with_binary(self, mock_subprocess_run, mock_get_bin, mock_fast):
         mock_bin_path = MagicMock()
         mock_bin_path.exists.return_value = True
         mock_bin_path.__str__.return_value = "/mock/dist/yt-dlp"
@@ -69,9 +70,10 @@ class SearchApiTests(unittest.TestCase):
             self.assertEqual(results[0]["artist"], "Mock Artist")
             self.assertEqual(results[0]["duration"], 210)
 
+    @patch("musicku.ytdlp_service._search_youtube_fast", return_value=[])
     @patch("musicku.ytdlp_service.get_ytdlp_binary_path")
     @patch("yt_dlp.YoutubeDL")
-    def test_search_endpoint_fallback(self, mock_ydl_cls, mock_get_bin):
+    def test_search_endpoint_fallback(self, mock_ydl_cls, mock_get_bin, mock_fast):
         mock_get_bin.return_value = None  # simulate binary not found
         mock_instance = mock_ydl_cls.return_value.__enter__.return_value
         mock_instance.extract_info.return_value = {

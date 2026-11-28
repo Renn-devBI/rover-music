@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import platform
 import random
 import re
@@ -66,8 +67,93 @@ def is_valid_youtube_id(video_id):
     return bool(video_id and VIDEO_ID_PATTERN.match(str(video_id)))
 
 
+def parse_duration_str(d_str):
+    """Convert '2.25' or '3:45' or '1:12:05' string to integer seconds."""
+    if not d_str:
+        return None
+    d_str = str(d_str).strip().replace(".", ":")
+    parts = d_str.split(":")
+    try:
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+        elif len(parts) == 2:
+            return int(parts[0]) * 60 + int(parts[1])
+        elif len(parts) == 1:
+            return int(parts[0])
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def _search_youtube_fast(query, limit=20):
+    """Fast pure-Python YouTube search scraper (<1s). Zero dependencies, works reliably on all cloud environments."""
+    import urllib.parse
+    import urllib.request
+    tracks = []
+    try:
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
+        }
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+
+        match = re.search(r"var ytInitialData\s*=\s*({.+?});</script>", html)
+        if not match:
+            match = re.search(r"ytInitialData\s*=\s*({.+?});", html)
+
+        if match:
+            data = json.loads(match.group(1))
+            sections = (
+                data.get("contents", {})
+                .get("twoColumnSearchResultsRenderer", {})
+                .get("primaryContents", {})
+                .get("sectionListRenderer", {})
+                .get("contents", [])
+            )
+            for sec in sections:
+                item_sec = sec.get("itemSectionRenderer", {}).get("contents", [])
+                for item in item_sec:
+                    vr = item.get("videoRenderer")
+                    if not vr:
+                        continue
+                    v_id = vr.get("videoId")
+                    if not is_valid_youtube_id(v_id):
+                        continue
+
+                    title = (vr.get("title", {}).get("runs", [{}])[0].get("text", "") or "Lagu Tanpa Judul").strip()
+                    channel = (vr.get("ownerText", {}).get("runs", [{}])[0].get("text", "") or "Artis Tidak Dikenal").strip()
+                    dur_str = vr.get("lengthText", {}).get("simpleText", "")
+                    dur_sec = parse_duration_str(dur_str)
+
+                    thumbnails = vr.get("thumbnail", {}).get("thumbnails", [])
+                    thumb_url = thumbnails[-1].get("url") if thumbnails else f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
+                    c1, c2 = get_gradient_for_id(v_id)
+
+                    tracks.append({
+                        "id": v_id,
+                        "title": title,
+                        "artist": channel,
+                        "album": "YouTube",
+                        "duration": dur_sec,
+                        "thumbnail": thumb_url,
+                        "c1": c1,
+                        "c2": c2,
+                        "lyrics": []
+                    })
+                    if len(tracks) >= limit:
+                        break
+                if len(tracks) >= limit:
+                    break
+    except Exception as e:
+        print(f"[Fast YouTube Search Error]: {e}")
+    return tracks
+
+
 def search_music(query, limit=20, database_path=None):
-    """Search for music tracks on YouTube using OS auto-detected yt-dlp binary with python fallback."""
+    """Search for music tracks on YouTube using fast web scraper with yt-dlp binary fallback."""
     query = (query or "").strip()
     if not query:
         return []
@@ -81,86 +167,88 @@ def search_music(query, limit=20, database_path=None):
             if time.time() - cached_time < CACHE_TTL_SEARCH:
                 return results
 
-    binary = get_ytdlp_binary_path()
-    tracks = []
+    # 1. First priority: Ultra-fast pure-Python scraper (< 1 sec)
+    tracks = _search_youtube_fast(query, limit)
 
-    # 1. Try with the auto-detected standalone binary (dist/yt-dlp.exe or dist/yt-dlp_linux)
-    if binary and binary.exists():
-        search_args_list = [
-            [
-                str(binary),
-                "--dump-json",
-                "--flat-playlist",
-                "--default-search", "ytsearch",
-                "--no-playlist",
-                "--no-warnings",
-                "--no-update",
-                "--force-ipv4",
-                "--no-check-certificates",
-                "--geo-bypass",
-                "--extractor-args", "youtube:player_client=android,web",
-                f"ytsearch{limit}:{query}"
-            ],
-            [
-                str(binary),
-                "--dump-json",
-                "--flat-playlist",
-                "--default-search", "ytsearch",
-                "--no-playlist",
-                "--no-warnings",
-                "--no-update",
-                f"ytsearch{limit}:{query}"
+    # 2. Standalone binary fallback if scraper produced no tracks
+    if not tracks:
+        binary = get_ytdlp_binary_path()
+        if binary and binary.exists():
+            search_args_list = [
+                [
+                    str(binary),
+                    "--dump-json",
+                    "--flat-playlist",
+                    "--default-search", "ytsearch",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--no-update",
+                    "--force-ipv4",
+                    "--no-check-certificates",
+                    "--geo-bypass",
+                    "--extractor-args", "youtube:player_client=android,web",
+                    f"ytsearch{limit}:{query}"
+                ],
+                [
+                    str(binary),
+                    "--dump-json",
+                    "--flat-playlist",
+                    "--default-search", "ytsearch",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--no-update",
+                    f"ytsearch{limit}:{query}"
+                ]
             ]
-        ]
-        for cmd in search_args_list:
-            try:
-                res = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=25
-                )
-                if res.stdout:
-                    for line in res.stdout.splitlines():
-                        line = line.strip()
-                        if not line.startswith("{") or not line.endswith("}"):
-                            continue
-                        try:
-                            entry = json.loads(line)
-                            v_id = entry.get("id")
-                            if not v_id or len(str(v_id)) < 11:
+            for cmd in search_args_list:
+                try:
+                    res = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=25
+                    )
+                    if res.stdout:
+                        for line in res.stdout.splitlines():
+                            line = line.strip()
+                            if not line.startswith("{") or not line.endswith("}"):
                                 continue
-                            title = entry.get("title") or "Lagu Tanpa Judul"
-                            artist = entry.get("uploader") or entry.get("channel") or entry.get("creator") or "Artis Tidak Dikenal"
-                            duration = entry.get("duration")
-                            if duration is not None:
-                                try:
-                                    duration = int(duration)
-                                except (ValueError, TypeError):
-                                    duration = None
+                            try:
+                                entry = json.loads(line)
+                                v_id = entry.get("id")
+                                if not v_id or len(str(v_id)) < 11:
+                                    continue
+                                title = entry.get("title") or "Lagu Tanpa Judul"
+                                artist = entry.get("uploader") or entry.get("channel") or entry.get("creator") or "Artis Tidak Dikenal"
+                                duration = entry.get("duration")
+                                if duration is not None:
+                                    try:
+                                        duration = int(duration)
+                                    except (ValueError, TypeError):
+                                        duration = None
 
-                            thumbnail = entry.get("thumbnail") or f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
-                            c1, c2 = get_gradient_for_id(v_id)
+                                thumbnail = entry.get("thumbnail") or f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
+                                c1, c2 = get_gradient_for_id(v_id)
 
-                            tracks.append({
-                                "id": v_id,
-                                "title": title,
-                                "artist": artist,
-                                "album": "YouTube",
-                                "duration": duration,
-                                "thumbnail": thumbnail,
-                                "c1": c1,
-                                "c2": c2,
-                                "lyrics": []
-                            })
-                        except Exception:
-                            continue
-                if tracks:
-                    break
-            except Exception as e:
-                print(f"[Binary yt-dlp search error on {binary.name}]: {e}")
+                                tracks.append({
+                                    "id": v_id,
+                                    "title": title,
+                                    "artist": artist,
+                                    "album": "YouTube",
+                                    "duration": duration,
+                                    "thumbnail": thumbnail,
+                                    "c1": c1,
+                                    "c2": c2,
+                                    "lyrics": []
+                                })
+                            except Exception:
+                                continue
+                    if tracks:
+                        break
+                except Exception as e:
+                    print(f"[Binary yt-dlp search error on {binary.name}]: {e}")
 
     # 2. Fallback to python library yt_dlp if binary was not found or produced no tracks
     if not tracks:
@@ -276,6 +364,17 @@ def get_stream_info(video_id, force_python_fallback=False):
 
     target_url = f"https://www.youtube.com/watch?v={video_id}"
 
+    # Setup tempdir in user home or project to avoid /tmp noexec issues in Linux containers
+    custom_env = dict(os.environ)
+    try:
+        temp_dir = Path.home() / ".rover" / "temp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        custom_env["TMPDIR"] = str(temp_dir)
+        custom_env["TEMP"] = str(temp_dir)
+        custom_env["TMP"] = str(temp_dir)
+    except Exception:
+        pass
+
     # 1. Try with the auto-detected standalone binary (unless force_python_fallback is True)
     if not force_python_fallback and binary and binary.exists():
         for client_arg in client_strategies:
@@ -289,6 +388,7 @@ def get_stream_info(video_id, force_python_fallback=False):
                     "--no-update",
                     "--force-ipv4",
                     "--no-check-certificates",
+                    "--geo-bypass",
                     "--extractor-args", client_arg,
                     target_url
                 ]
@@ -298,7 +398,9 @@ def get_stream_info(video_id, force_python_fallback=False):
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=25
+                    timeout=25,
+                    env=custom_env,
+                    stdin=subprocess.DEVNULL
                 )
                 if res.stdout:
                     for line in res.stdout.splitlines():
@@ -306,12 +408,25 @@ def get_stream_info(video_id, force_python_fallback=False):
                         if line.startswith("{") and line.endswith("}"):
                             try:
                                 parsed = json.loads(line)
-                                if parsed.get("url") or parsed.get("formats"):
+                                if parsed.get("url"):
                                     info = parsed
                                     break
+                                elif parsed.get("formats"):
+                                    # Pick best audio format
+                                    fmts = [
+                                        f for f in parsed["formats"]
+                                        if f.get("url") and (f.get("acodec") != "none" or "audio" in f.get("format", "").lower())
+                                    ] or [f for f in parsed["formats"] if f.get("url")]
+                                    if fmts:
+                                        best_fmt = max(fmts, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
+                                        parsed["url"] = best_fmt.get("url")
+                                        parsed["ext"] = best_fmt.get("ext") or "m4a"
+                                        parsed["http_headers"] = best_fmt.get("http_headers") or parsed.get("http_headers")
+                                        info = parsed
+                                        break
                             except Exception:
                                 continue
-                if info:
+                if info and info.get("url"):
                     break
             except Exception as e:
                 print(f"[Binary yt-dlp stream extraction error on {binary.name}]: {e}")
