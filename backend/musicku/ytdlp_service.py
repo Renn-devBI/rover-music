@@ -86,8 +86,22 @@ def search_music(query, limit=20, database_path=None):
 
     # 1. Try with the auto-detected standalone binary (dist/yt-dlp.exe or dist/yt-dlp_linux)
     if binary and binary.exists():
-        try:
-            cmd = [
+        search_args_list = [
+            [
+                str(binary),
+                "--dump-json",
+                "--flat-playlist",
+                "--default-search", "ytsearch",
+                "--no-playlist",
+                "--no-warnings",
+                "--no-update",
+                "--force-ipv4",
+                "--no-check-certificates",
+                "--geo-bypass",
+                "--extractor-args", "youtube:player_client=android,web",
+                f"ytsearch{limit}:{query}"
+            ],
+            [
                 str(binary),
                 "--dump-json",
                 "--flat-playlist",
@@ -97,51 +111,56 @@ def search_music(query, limit=20, database_path=None):
                 "--no-update",
                 f"ytsearch{limit}:{query}"
             ]
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=25
-            )
-            if res.stdout:
-                for line in res.stdout.splitlines():
-                    line = line.strip()
-                    if not line.startswith("{") or not line.endswith("}"):
-                        continue
-                    try:
-                        entry = json.loads(line)
-                        v_id = entry.get("id")
-                        if not v_id or len(str(v_id)) < 11:
+        ]
+        for cmd in search_args_list:
+            try:
+                res = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=25
+                )
+                if res.stdout:
+                    for line in res.stdout.splitlines():
+                        line = line.strip()
+                        if not line.startswith("{") or not line.endswith("}"):
                             continue
-                        title = entry.get("title") or "Lagu Tanpa Judul"
-                        artist = entry.get("uploader") or entry.get("channel") or entry.get("creator") or "Artis Tidak Dikenal"
-                        duration = entry.get("duration")
-                        if duration is not None:
-                            try:
-                                duration = int(duration)
-                            except (ValueError, TypeError):
-                                duration = None
+                        try:
+                            entry = json.loads(line)
+                            v_id = entry.get("id")
+                            if not v_id or len(str(v_id)) < 11:
+                                continue
+                            title = entry.get("title") or "Lagu Tanpa Judul"
+                            artist = entry.get("uploader") or entry.get("channel") or entry.get("creator") or "Artis Tidak Dikenal"
+                            duration = entry.get("duration")
+                            if duration is not None:
+                                try:
+                                    duration = int(duration)
+                                except (ValueError, TypeError):
+                                    duration = None
 
-                        thumbnail = entry.get("thumbnail") or f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
-                        c1, c2 = get_gradient_for_id(v_id)
+                            thumbnail = entry.get("thumbnail") or f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
+                            c1, c2 = get_gradient_for_id(v_id)
 
-                        tracks.append({
-                            "id": v_id,
-                            "title": title,
-                            "artist": artist,
-                            "album": "YouTube",
-                            "duration": duration,
-                            "thumbnail": thumbnail,
-                            "c1": c1,
-                            "c2": c2,
-                            "lyrics": []
-                        })
-                    except Exception:
-                        continue
-        except Exception as e:
-            print(f"[Binary yt-dlp search error on {binary.name}]: {e}")
+                            tracks.append({
+                                "id": v_id,
+                                "title": title,
+                                "artist": artist,
+                                "album": "YouTube",
+                                "duration": duration,
+                                "thumbnail": thumbnail,
+                                "c1": c1,
+                                "c2": c2,
+                                "lyrics": []
+                            })
+                        except Exception:
+                            continue
+                if tracks:
+                    break
+            except Exception as e:
+                print(f"[Binary yt-dlp search error on {binary.name}]: {e}")
 
     # 2. Fallback to python library yt_dlp if binary was not found or produced no tracks
     if not tracks:
